@@ -1,0 +1,12 @@
+# Godot
+.godot/
+*.import.tmp
+*.tmp
+# Build output
+/build/
+../build/
+export/
+*.wasm
+*.pck
+# GDAI MCP plugin: licensed, must not be redistributed / pushed to public repos
+addons/gdai-mcp-plugin-godot/
