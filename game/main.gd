@@ -97,7 +97,9 @@ var menu_rot := 0.0
 var menu_rot_target := 0.0
 var opt_idx := 0
 var reset_armed := false
-var opts := {"master": 8, "music": 7, "sfx": 8, "mute": false, "pulse": 0, "flashes": true}
+const OPTS_DEFAULT := {"master": 8, "music": 7, "sfx": 8, "mute": false, "pulse": 0, "flashes": true}
+const SAVE_VERSION := 2
+var opts := OPTS_DEFAULT.duplicate()
 
 # input
 var held_left := false
@@ -153,8 +155,13 @@ func _ready() -> void:
 		_start_audio()
 
 
+## Buses come from default_bus_layout.tres. Never add them at runtime on the web: in Godot's
+## Web Audio "sample" playback mode a runtime add_bus() silences the whole mix (the v2.0 bug).
 func _make_bus(bus_name: String) -> int:
 	var i := AudioServer.get_bus_index(bus_name)
+	if i == -1 and OS.get_name() == "Web":
+		push_warning("audio bus %s missing from the layout; using Master" % bus_name)
+		return 0
 	if i == -1:
 		AudioServer.add_bus()
 		i = AudioServer.bus_count - 1
@@ -167,7 +174,7 @@ func _player(stream: AudioStream, db: float, bus := "SFX") -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
 	p.stream = stream
 	p.volume_db = db
-	p.bus = bus
+	p.bus = bus if AudioServer.get_bus_index(bus) != -1 else &"Master"
 	add_child(p)
 	return p
 
@@ -205,6 +212,16 @@ func _load() -> void:
 		bests[i] = float(cfg.get_value("best", LEVELS[i].name, 0.0))
 	for k in opts.keys():
 		opts[k] = cfg.get_value("options", k, opts[k])
+	# Saves from v2.0 (no version key) were written while web audio was silent, so players may have
+	# muted or turned volumes down trying to fix it: restore the audio options once.
+	if int(cfg.get_value("state", "version", 1)) < SAVE_VERSION:
+		for k in ["master", "music", "sfx", "mute"]:
+			opts[k] = OPTS_DEFAULT[k]
+	for k in ["master", "music", "sfx"]:
+		opts[k] = clampi(int(opts[k]) if (opts[k] is int or opts[k] is float) else OPTS_DEFAULT[k], 0, 10)
+	opts.mute = opts.mute == true
+	opts.pulse = clampi(int(opts.pulse) if (opts.pulse is int or opts.pulse is float) else 0, 0, 2)
+	opts.flashes = opts.flashes != false
 	level_idx = clampi(int(cfg.get_value("state", "level", 0)), 0, LEVELS.size() - 1)
 	if not is_unlocked(level_idx):
 		level_idx = 0
@@ -217,6 +234,7 @@ func _save() -> void:
 	for k in opts.keys():
 		cfg.set_value("options", k, opts[k])
 	cfg.set_value("state", "level", level_idx)
+	cfg.set_value("state", "version", SAVE_VERSION)
 	cfg.save(SAVE_PATH)
 
 
