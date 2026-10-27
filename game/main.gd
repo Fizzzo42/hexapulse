@@ -45,7 +45,10 @@ const LEVELS := [
 		"rev": [2, 6], "spin": 0.40, "early": [], "early_t": 0.0,
 		"pool": [1, 2, 3, 4, 5, 7, 8, 9, 10, 3, 9, 9, 8], "pulse": 1.6, "swap": 1, "zoom": 0.88, "unlock": 5},
 ]
-const OPTION_ITEMS := ["MASTER VOLUME", "MUSIC VOLUME", "SFX VOLUME", "MUTE", "SCREEN PULSE", "FLASHES", "RESET RECORDS", "BACK"]
+const OPTION_ITEMS := ["MASTER VOLUME", "MUSIC VOLUME", "SFX VOLUME", "VOICE VOLUME", "FLAMING", "MUTE", "SCREEN PULSE", "FLASHES", "RESET RECORDS", "BACK"]
+const VOLUME_KEYS := {"MASTER VOLUME": "master", "MUSIC VOLUME": "music", "SFX VOLUME": "sfx", "VOICE VOLUME": "voice"}
+const N_VOLUMES := 4      # first rows of OPTION_ITEMS are volume bars
+const N_STEPPABLE := 8    # rows that react to left/right
 const PULSE_NAMES := ["FULL", "REDUCED", "OFF"]
 
 enum State { MENU, OPTIONS, PLAY, DEAD }
@@ -97,8 +100,8 @@ var menu_rot := 0.0
 var menu_rot_target := 0.0
 var opt_idx := 0
 var reset_armed := false
-const OPTS_DEFAULT := {"master": 8, "music": 7, "sfx": 8, "mute": false, "pulse": 0, "flashes": true}
-const SAVE_VERSION := 2
+const OPTS_DEFAULT := {"master": 8, "music": 7, "sfx": 8, "voice": 9, "flaming": true, "mute": false, "pulse": 0, "flashes": true}
+const SAVE_VERSION := 3   # 1/none = v2.0 (silent web audio), 2 = v2.1, 3 = v2.2 (voice lines)
 var opts := OPTS_DEFAULT.duplicate()
 
 # input
@@ -126,6 +129,8 @@ var bus_music := 0
 var bus_sfx := 0
 
 var font: FontVariation
+var flamer: Flamer
+var flame_t := 0.0                # time since the current line appeared
 var font_thin: Font
 
 
@@ -148,7 +153,12 @@ func _ready() -> void:
 	print("HEXAPULSE sfx synthesized in %d ms" % (Time.get_ticks_msec() - t0))
 	bests.resize(LEVELS.size())
 	bests.fill(0.0)
+	flamer = Flamer.new()
+	flamer.name = "Flamer"
+	add_child(flamer)
+	flamer.setup(LEVELS.size())
 	_load()
+	flamer.prefetch_all_pools()
 	_apply_volume()
 	_set_level(level_idx)
 	if OS.get_name() != "Web":
@@ -200,6 +210,10 @@ func _apply_volume() -> void:
 	AudioServer.set_bus_mute(bus_music, opts.music <= 0)
 	AudioServer.set_bus_volume_db(bus_sfx, linear_to_db(maxf(opts.sfx / 10.0, 0.0001)))
 	AudioServer.set_bus_mute(bus_sfx, opts.sfx <= 0)
+	var bv := AudioServer.get_bus_index("Voice")
+	if bv != -1:
+		AudioServer.set_bus_volume_db(bv, linear_to_db(maxf(opts.voice / 10.0, 0.0001)))
+		AudioServer.set_bus_mute(bv, opts.voice <= 0)
 
 
 # ---------------------------------------------------------------- persistence
@@ -214,14 +228,16 @@ func _load() -> void:
 		opts[k] = cfg.get_value("options", k, opts[k])
 	# Saves from v2.0 (no version key) were written while web audio was silent, so players may have
 	# muted or turned volumes down trying to fix it: restore the audio options once.
-	if int(cfg.get_value("state", "version", 1)) < SAVE_VERSION:
-		for k in ["master", "music", "sfx", "mute"]:
+	if int(cfg.get_value("state", "version", 1)) < 2:
+		for k in ["master", "music", "sfx", "voice", "mute"]:
 			opts[k] = OPTS_DEFAULT[k]
-	for k in ["master", "music", "sfx"]:
+	for k in ["master", "music", "sfx", "voice"]:
 		opts[k] = clampi(int(opts[k]) if (opts[k] is int or opts[k] is float) else OPTS_DEFAULT[k], 0, 10)
 	opts.mute = opts.mute == true
+	opts.flaming = opts.flaming != false
 	opts.pulse = clampi(int(opts.pulse) if (opts.pulse is int or opts.pulse is float) else 0, 0, 2)
 	opts.flashes = opts.flashes != false
+	flamer.load_from(cfg)
 	level_idx = clampi(int(cfg.get_value("state", "level", 0)), 0, LEVELS.size() - 1)
 	if not is_unlocked(level_idx):
 		level_idx = 0
@@ -235,6 +251,7 @@ func _save() -> void:
 		cfg.set_value("options", k, opts[k])
 	cfg.set_value("state", "level", level_idx)
 	cfg.set_value("state", "version", SAVE_VERSION)
+	flamer.save_to(cfg)
 	cfg.save(SAVE_PATH)
 
 
@@ -363,8 +380,8 @@ func _menu_button() -> Rect2:
 
 func _option_row(i: int) -> Rect2:
 	var vs := get_viewport_rect().size
-	var h := 52.0
-	var top := vs.y * 0.5 - OPTION_ITEMS.size() * h * 0.5 + 40
+	var h := 47.0
+	var top := vs.y * 0.5 - OPTION_ITEMS.size() * h * 0.5 + 44
 	return Rect2(vs.x * 0.5 - 380, top + i * h, 760, h - 6)
 
 
@@ -403,8 +420,8 @@ func _on_action(a: String, p: Vector2) -> void:
 				if hit == -1:
 					return
 				opt_idx = hit
-				a = "left" if p.x < vs.x * 0.5 and hit < 6 else "confirm"
-				if hit < 3 and p.x >= vs.x * 0.5:
+				a = "left" if p.x < vs.x * 0.5 and hit < N_STEPPABLE else "confirm"
+				if hit < N_VOLUMES and p.x >= vs.x * 0.5:
 					a = "right"
 			match a:
 				"up":
@@ -444,8 +461,8 @@ func _leave_options() -> void:
 func _change_option(d: int) -> void:
 	var item: String = OPTION_ITEMS[opt_idx]
 	match item:
-		"MASTER VOLUME", "MUSIC VOLUME", "SFX VOLUME":
-			var key: String = {"MASTER VOLUME": "master", "MUSIC VOLUME": "music", "SFX VOLUME": "sfx"}[item]
+		"MASTER VOLUME", "MUSIC VOLUME", "SFX VOLUME", "VOICE VOLUME":
+			var key: String = VOLUME_KEYS[item]
 			var step := d if d != 0 else 1
 			var v: int = int(opts[key]) + step
 			if d == 0 and v > 10:
@@ -455,6 +472,8 @@ func _change_option(d: int) -> void:
 				opts.mute = false
 		"MUTE":
 			opts.mute = not opts.mute
+		"FLAMING":
+			opts.flaming = not opts.flaming
 		"SCREEN PULSE":
 			opts.pulse = posmod(int(opts.pulse) + (d if d != 0 else 1), PULSE_NAMES.size())
 		"FLASHES":
@@ -497,6 +516,8 @@ func _input_dir() -> int:
 # ---------------------------------------------------------------- game flow
 
 func start_game(idx := -1) -> void:
+	if state == State.DEAD:
+		flamer.cut()
 	if idx >= 0:
 		play_idx = idx
 		_set_level(idx)
@@ -526,6 +547,7 @@ func start_game(idx := -1) -> void:
 
 func go_menu() -> void:
 	state = State.MENU
+	flamer.on_menu()
 	walls.clear()
 	music.volume_db = -4.0
 	menu_rot = rot
@@ -541,9 +563,23 @@ func _die() -> void:
 	if time > bests[play_idx] and not autoplay and not invincible:
 		bests[play_idx] = time
 		new_record = true
-		_save()
+	flamer.on_death(_death_context(), opts.flaming)
+	flame_t = 0.0
+	_save()
 	music.volume_db = -14.0
 	_sfx(sfx_death)
+
+
+## What the flamer needs to pick a pool.
+func _death_context() -> Dictionary:
+	var nxt := INF
+	for m in MILESTONES:
+		if m[0] > time:
+			nxt = minf(nxt, m[0])
+	if not unlocks_of(play_idx).is_empty() and bests[play_idx] < UNLOCK_TIME and UNLOCK_TIME > time:
+		nxt = minf(nxt, UNLOCK_TIME)
+	return {"time": time, "level": play_idx, "record": new_record, "near": time >= 7.0 and nxt - time <= Flamer.NEAR_WINDOW,
+		"hyper": play_idx >= 3 and play_idx <= 5, "final": play_idx == 6}
 
 
 ## Levels that become playable once `idx` has been survived for UNLOCK_TIME seconds.
@@ -992,6 +1028,12 @@ func _draw_game_over(vs: Vector2, col: Dictionary) -> void:
 	if unlocked_msg != "":
 		_text(Vector2(0, y - 54), unlocked_msg, 24, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
 	_text(Vector2(0, y + 166), "SPACE / TAP TO RETRY     ESC: MENU", 20, Color(1, 1, 1, 0.75 * a), HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+	if flamer.line_text != "":
+		var fa := clampf((dead_t - 0.15) * 5.0, 0.0, 1.0)
+		var fy := vs.y * 0.17
+		_panel(vs.x * 0.5 - 470, fy, vs.x * 0.5 + 470, fy + 96, -24, Color(0, 0, 0, 0.72 * fa))
+		draw_multiline_string(font, Vector2(vs.x * 0.5 - 440, fy + 38), "\u201C%s\u201D" % flamer.line_text,
+			HORIZONTAL_ALIGNMENT_CENTER, 880, 25, 2, Color(1, 1, 1, fa))
 	var mb := _menu_button()
 	_panel(mb.position.x, mb.position.y + 10, mb.end.x, mb.end.y, 0, Color(0, 0, 0, 0.75 * a))
 	_text(Vector2(mb.position.x + 24, mb.end.y - 20), "<  MENU", 24, Color(1, 1, 1, a))
@@ -1050,6 +1092,10 @@ func _option_value(i: int) -> String:
 			return "%d%%" % (int(opts.music) * 10)
 		"SFX VOLUME":
 			return "%d%%" % (int(opts.sfx) * 10)
+		"VOICE VOLUME":
+			return "%d%%" % (int(opts.voice) * 10)
+		"FLAMING":
+			return "ON" if opts.flaming else "OFF"
 		"MUTE":
 			return "ON" if opts.mute else "OFF"
 		"SCREEN PULSE":
@@ -1071,8 +1117,8 @@ func _draw_options(vs: Vector2, col: Dictionary) -> void:
 		var tc: Color = col.ui.lerp(Color.WHITE, 0.35) if sel else Color(1, 1, 1, 0.8)
 		_text(Vector2(r.position.x + 36, r.end.y - 14), OPTION_ITEMS[i], 24, tc)
 		var v := _option_value(i)
-		if i < 3:
-			var key: String = ["master", "music", "sfx"][i]
+		if i < N_VOLUMES:
+			var key: String = VOLUME_KEYS[OPTION_ITEMS[i]]
 			var bx := r.position.x + 400
 			for s in 10:
 				var on: bool = s < int(opts[key])
@@ -1080,7 +1126,7 @@ func _draw_options(vs: Vector2, col: Dictionary) -> void:
 			_text(Vector2(r.end.x - 110, r.end.y - 14), v, 22, tc, HORIZONTAL_ALIGNMENT_RIGHT, 70)
 		else:
 			_text(Vector2(r.end.x - 420, r.end.y - 14), v, 22, tc, HORIZONTAL_ALIGNMENT_RIGHT, 380)
-		if sel and i < 6:
+		if sel and i < N_STEPPABLE:
 			_text(Vector2(r.position.x + 8, r.end.y - 14), "<", 24, tc)
 			_text(Vector2(r.end.x - 26, r.end.y - 14), ">", 24, tc)
 	_text(Vector2(0, vs.y - 16), "UP/DOWN: select   LEFT/RIGHT: change   SPACE: toggle   ESC: back   -   touch: tap left/right half of a row", 14, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_CENTER, vs.x, font_thin)
