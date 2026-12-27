@@ -10,3 +10,31 @@ export/
 *.pck
 # GDAI MCP plugin: licensed, must not be redistributed / pushed to public repos
 addons/gdai-mcp-plugin-godot/
+
+# secrets, temp and local files
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*SECRET*.txt
+.deploy/
+deploy/tmp/
+deploy/session.json
+test/zz_*.ts
+uploads/*.dem
+*.dem
+addons/gdai-mcp-plugin*
+**/gdai-mcp-plugin*
+*.pem
+.wrangler/
+__pycache__/
+*.log
+deploy/public/
+deploy/b64/
+build/
+deploy/*.json
+deploy/step1.js
+deploy/deploy.js
+tools/voice/models/
+tools/voice/raw/
