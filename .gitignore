@@ -38,3 +38,5 @@ deploy/step1.js
 deploy/deploy.js
 tools/voice/models/
 tools/voice/raw/
+# test tooling
+node_modules/

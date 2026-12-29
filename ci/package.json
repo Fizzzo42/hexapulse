@@ -1,0 +1,15 @@
+{
+  "name": "hexapulse-ci",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "cd .. && node ci/godot-tests.mjs --check",
+    "test:unit": "cd .. && node --test ci/*.test.mjs",
+    "test:godot": "cd .. && node ci/godot-tests.mjs",
+    "test": "npm run test:unit && npm run test:godot"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}
